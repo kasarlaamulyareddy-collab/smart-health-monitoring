@@ -1,10 +1,11 @@
+#include <ESP32Servo.h>
 #include <WiFi.h>
 #include <PubSubClient.h>
 #include <Wire.h>
 #include <Adafruit_SSD1306.h>
 #include <DHTesp.h>
 #include <esp_task_wdt.h>
-#include<ESP32Servo.h>
+
 #define AIO_USER "Amulyareddy_20"
 #define AIO_KEY  "PASTE_KEY"
 
@@ -18,6 +19,7 @@ volatile int bedTarget = 10;
 volatile bool bedAuto = true;
 volatile int doseTarget = 0, doseNow = 0;
 volatile bool confirmed = false;
+
 QueueHandle_t vitalsQ, envQ;
 SemaphoreHandle_t newData, serialLock;
 Adafruit_SSD1306 oled(128, 64, &Wire, -1);
@@ -26,6 +28,7 @@ WiFiClient net;
 PubSubClient mqtt(net);
 
 bool abnormal(const Vitals &v) { return v.hr < 50 || v.hr > 120 || v.spo2 < 92; }
+
 void sensorTask(void *) {
   esp_task_wdt_add(NULL);
   for (;;) {
@@ -79,23 +82,24 @@ void displayTask(void *) {
     oled.setCursor(0, 0);
     oled.printf("HR: %d bpm\nSpO2: %d %%\nECG: %d\nRoom: %.1f C\nHum: %.0f %%\n%s",
                 v.hr, v.spo2, v.ecg, e.temp, e.hum, abnormal(v) ? "ALERT!" : "Normal");
-    oled.printf("\n%s",netState);
+    oled.printf("\n%s", netState);
     oled.printf("\nD:%d %s", doseNow, doseNow > 80 ? "CRITICAL" : doseNow > 50 ? "WARNING" : "NORMAL");
     oled.display();
     esp_task_wdt_reset();
     vTaskDelay(pdMS_TO_TICKS(500));
   }
 }
+
 void onMessage(char *topic, byte *data, unsigned int len) {
   String t = topic, s;
   for (unsigned int i = 0; i < len; i++) s += (char)data[i];
   int n = s.toInt();
   if (t.endsWith("/dose")) {
-  doseTarget = constrain(n, 0, 100);
-  confirmed = false;
-  Serial.printf("Dose requested: %d\n", doseTarget);
-  if (doseTarget > 80) Serial.println("Type c to confirm");
-}
+    doseTarget = constrain(n, 0, 100);
+    confirmed = false;
+    Serial.printf("Dose requested: %d\n", doseTarget);
+    if (doseTarget > 80) Serial.println("Type c to confirm");
+  }
   if (t.endsWith("/sampling")) {
     n = constrain(n, 5, 60);
     manualSec = n;
@@ -109,6 +113,7 @@ void onMessage(char *topic, byte *data, unsigned int len) {
     Serial.printf("Bed set: %d deg\n", bedTarget);
   }
 }
+
 void bedTask(void *) {
   Servo bed; bed.attach(13);
   Vitals v = {}; int angle = 10;
@@ -121,11 +126,12 @@ void bedTask(void *) {
     vTaskDelay(pdMS_TO_TICKS(30));
   }
 }
+
 void doseTask(void *) {
   Vitals v = {}; bool was = false; int tick = 0;
   for (;;) {
     int target = (doseTarget > 80 && !confirmed) ? 80 : doseTarget;
-    if (doseNow < target) { if (tick % 2 == 0) doseNow++; }  // slow increase
+    if (doseNow < target) { if (tick % 2 == 0) doseNow++; }
     else doseNow = target;
     bool critical = doseNow > 80;
     if (critical) {
@@ -154,10 +160,10 @@ void mqttTask(void *) {
     return mqtt.publish((base + feed).c_str(), String(value, 1).c_str());
   };
   for (;;) {
-    char c = Serial.read();     
+    char c = Serial.read();
     if (c == 'c') { confirmed = true; Serial.println("Confirmed"); }
     if (c >= '1' && c <= '3') { bedTarget = c == '1' ? 10 : c == '2' ? 45 : 90; bedAuto = false; }
-    if (c == 'a') bedAuto = true;          // test commands
+    if (c == 'a') bedAuto = true;
     if (c == 'w') { cutWifi = !cutWifi; if (cutWifi) WiFi.disconnect(); nextTry = millis(); }
     if (c == 'm') { cutMqtt = !cutMqtt; if (cutMqtt) mqtt.disconnect(); nextTry = millis(); }
     bool wifiOk = !cutWifi && WiFi.status() == WL_CONNECTED;
@@ -166,14 +172,13 @@ void mqttTask(void *) {
       if (wifiOk && !cutMqtt) {
         String id = "esp32-" + String(esp_random(), HEX);
         mqtt.connect(id.c_str(), AIO_USER, AIO_KEY);
-        mqtt.subscribe((base+ "sampling").c_str());
-        mqtt.subscribe((base+ "bed-angle").c_str());
-        mqtt.subscribe((base+ "dose").c_str());
-
+        mqtt.subscribe((base + "sampling").c_str());
+        mqtt.subscribe((base + "bed-angle").c_str());
+        mqtt.subscribe((base + "dose").c_str());
       }
       Serial.printf("Retry, next in %u s\n", wait / 1000);
       nextTry = millis() + wait;
-      wait = min(wait * 2, (uint32_t)32000);   // exponential backoff
+      wait = min(wait * 2, (uint32_t)32000);
     }
     bool online = wifiOk && mqtt.connected();
     if (online) { wait = 1000; mqtt.loop(); }
@@ -184,7 +189,7 @@ void mqttTask(void *) {
       nextSend = millis() + 15000;
       xQueuePeek(envQ, &e, 0);
       if (!online) {
-        tone(25, wifiOk ? 700 : 400, 600);     // MQTT or Wi-Fi failure
+        tone(25, wifiOk ? 700 : 400, 600);
         if (!uxQueueSpacesAvailable(buffer)) xQueueReceive(buffer, &old, 0);
         xQueueSend(buffer, &v, 0);
         Serial.printf("Offline, saved %d\n", uxQueueMessagesWaiting(buffer));
@@ -206,7 +211,10 @@ void mqttTask(void *) {
           if (mqtt.publish((base + "alerts").c_str(), msg.c_str())) wasBad = bad;
         }
         hrSum += v.hr;
-        if (++count == 4) {mqtt.publish((base + "alerts").c_str(), ("Average HR: " + String(hrSum / 4)).c_str()); }
+        if (++count == 4) {
+          mqtt.publish((base + "alerts").c_str(), ("Average HR: " + String(hrSum / 4)).c_str());
+          hrSum = 0; count = 0;
+        }
         xSemaphoreTake(serialLock, portMAX_DELAY);
         Serial.println("Sent to dashboard");
         xSemaphoreGive(serialLock);
@@ -215,6 +223,7 @@ void mqttTask(void *) {
     vTaskDelay(pdMS_TO_TICKS(1000));
   }
 }
+
 void setup() {
   Serial.begin(115200);
   pinMode(25, OUTPUT);
@@ -226,7 +235,7 @@ void setup() {
   envQ = xQueueCreate(1, sizeof(Env));
   newData = xSemaphoreCreateBinary();
   serialLock = xSemaphoreCreateMutex();
-  rateQ=xQueueCreate(1,sizeof(int));
+  rateQ = xQueueCreate(1, sizeof(int));
   xTaskCreate(doseTask, "dose", 3072, NULL, 2, NULL);
   xTaskCreate(bedTask, "bed", 4096, NULL, 2, NULL);
   xTaskCreate(alertTask, "alert", 3072, NULL, 4, NULL);
