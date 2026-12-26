@@ -207,7 +207,9 @@ void mqttTask(void *) {
         }
         hrSum += v.hr;
         if (++count == 4) {mqtt.publish((base + "alerts").c_str(), ("Average HR: " + String(hrSum / 4)).c_str()); }
+        xSemaphoreTake(serialLock, portMAX_DELAY);
         Serial.println("Sent to dashboard");
+        xSemaphoreGive(serialLock);
       }
     }
     vTaskDelay(pdMS_TO_TICKS(1000));
